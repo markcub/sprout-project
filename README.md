@@ -1,0 +1,65 @@
+# Levoit Sprout support for Home Assistant
+
+This project develops and tests support for the Levoit Sprout air purifier
+(`LAP-B851S-WEU`) in Home Assistant's VeSync integration. Device commands and
+status parsing live in [pyvesync](https://github.com/markcub/pyvesync/tree/sprout-device-support).
+Entities and controls live in [Home Assistant Core](https://github.com/markcub/core/tree/sprout-entities).
+This repository brings together the project plan and test results.
+
+## Alpha status
+
+The project and its patches are in alpha. No support is offered. Use the
+patches at your own risk. We’ll update the stability status here as testing
+continues over the next few months.
+
+## Maintainer and development approach
+
+I’m a software engineer with 30 years of experience developing enterprise-scale
+applications. I’m developing Sprout support with assistance from an AI language
+model and apply rigorous human oversight to the work. I review the changes
+and test the code daily on my own Levoit Sprout air purifier.
+
+## Goals
+
+- Support four manual speeds, Manual and Auto modes, and Auto preferences.
+- Expose the tunable night light, air-quality readings, temperature, humidity,
+  and filter life.
+- Keep acknowledged changes visible through stale VeSync replies until a poll
+  confirms them or the confirmation window expires.
+
+## Release testing plan
+
+Test through at least **28 February 2027**. The initial baselines are Core
+`2026.11.1` through `2026.11.3` and the existing `2026.12.0.dev0` development
+checkout. From Core `2026.12.1` onward, use stable public release baselines.
+Track public pyvesync releases and record the exact Core and pyvesync pair
+used for each run. Consider separate upstream pull requests from March 2027
+once the changes are stable and sufficiently tested.
+
+For each release pair:
+
+1. Run the pyvesync suite and Core's VeSync integration tests.
+2. Verify the patches against the tagged stock sources and rehearse upgrading
+   a previously patched installation. Check for leftover custom integration
+   overrides or packages and verify the rollback path.
+3. Test the Sprout controls and sensor readings on hardware. Compare command
+   acknowledgements, VeSync polls, and the state shown in Home Assistant.
+4. Record the source tags, results, and any outstanding checks. Publish the
+   tested patches together with setup, verification, and rollback instructions.
+
+## Verified release candidate
+
+| Component | Tested source |
+| --- | --- |
+| Core `2026.11.3` | [`sprout-2026.11.3-rc2`](https://github.com/markcub/core/tree/sprout-2026.11.3-rc2) |
+| pyvesync `3.5.1` | [`sprout-3.5.1-rc2`](https://github.com/markcub/pyvesync/tree/sprout-3.5.1-rc2) |
+
+The RC2 source pair passed 213 Core VeSync tests and 840 pyvesync tests, with
+three pyvesync tests skipped. Both patches were verified against the stock
+sources. An isolated restore and upgrade rehearsal was completed with RC1.
+RC2 was then verified on hardware. Home Assistant held the requested fan
+mode, speed, night-light power, and Auto preference through stale replies.
+An independent physical fan off/on cycle remains unverified.
+
+These are unofficial patches. Back up your installation and verify that
+you can restore it before deploying a patched build.
