@@ -1,0 +1,584 @@
+diff --git a/homeassistant/components/vesync/common.py b/homeassistant/components/vesync/common.py
+index cde5cf8af18..a5a54c30e2c 100644
+--- a/homeassistant/components/vesync/common.py
++++ b/homeassistant/components/vesync/common.py
+@@ -10,11 +10,21 @@ from pyvesync.base_devices.outlet_base import VeSyncOutlet
+ from pyvesync.base_devices.purifier_base import VeSyncPurifier
+ from pyvesync.base_devices.vesyncbasedevice import VeSyncBaseDevice
+ from pyvesync.const import ProductTypes
++from pyvesync.devices.vesyncpurifier import VeSyncAirSprout
+ from pyvesync.devices.vesyncswitch import VeSyncWallSwitch
+ 
+ _LOGGER = logging.getLogger(__name__)
+ 
+ 
++def supports_tunable_nightlight(
++    device: VeSyncBaseDevice,
++) -> TypeGuard[VeSyncAirSprout]:
++    """Check whether a purifier exposes a tunable night light."""
++    return isinstance(device, VeSyncAirSprout) and getattr(
++        device, "supports_tunable_nightlight", False
++    )
++
++
+ def rgetattr(obj: object, attr: str) -> object | str | None:
+     """Return nested attribute from a dotted path string."""
+     _this_func = rgetattr
+diff --git a/homeassistant/components/vesync/fan.py b/homeassistant/components/vesync/fan.py
+index 6811c72329a..429272ffb6b 100644
+--- a/homeassistant/components/vesync/fan.py
++++ b/homeassistant/components/vesync/fan.py
+@@ -4,7 +4,7 @@ import logging
+ from typing import Any, cast, override
+ 
+ from pyvesync.base_devices import VeSyncFanBase, VeSyncPurifier
+-from pyvesync.devices.vesyncpurifier import VeSyncAirBaseV2
++from pyvesync.devices.vesyncpurifier import VeSyncAirBaseV2, VeSyncAirSprout
+ 
+ from homeassistant.components.fan import FanEntity, FanEntityFeature
+ from homeassistant.core import HomeAssistant, callback
+@@ -132,10 +132,17 @@ class VeSyncFanHA(VeSyncBaseEntity[VeSyncFanBase | VeSyncPurifier], FanEntity):
+         self._ha_to_vs_mode_map: dict[str, str] = {}
+         self._available_preset_modes: list[str] = []
+ 
++        presets = set(VS_FAN_MODE_PRESET_LIST_HA)
++        if isinstance(self.device, VeSyncAirSprout) and set(self.device.modes) == {
++            VS_FAN_MODE_AUTO,
++            VS_FAN_MODE_MANUAL,
++        }:
++            presets.add(VS_FAN_MODE_MANUAL)
++
+         # Populate maps once.
+         for vs_mode in self.device.modes:
+             ha_mode = _get_ha_mode(vs_mode)
+-            if ha_mode and vs_mode in VS_FAN_MODE_PRESET_LIST_HA:
++            if ha_mode and vs_mode in presets:
+                 self._available_preset_modes.append(ha_mode)
+                 self._ha_to_vs_mode_map[ha_mode] = vs_mode
+ 
+@@ -202,7 +209,7 @@ class VeSyncFanHA(VeSyncBaseEntity[VeSyncFanBase | VeSyncPurifier], FanEntity):
+             return None
+ 
+         ha_mode = _get_ha_mode(self.device.state.mode)
+-        if ha_mode in VS_FAN_MODE_PRESET_LIST_HA:
++        if ha_mode in self._available_preset_modes:
+             return ha_mode
+         return None
+ 
+@@ -270,8 +277,14 @@ class VeSyncFanHA(VeSyncBaseEntity[VeSyncFanBase | VeSyncPurifier], FanEntity):
+                     )
+                 raise HomeAssistantError("Failed to turn on fan, no response found.")
+ 
+-        # Switch to manual mode if not already set
+-        if self.device.state.mode not in (VS_FAN_MODE_MANUAL, VS_FAN_MODE_NORMAL):
++        # The WEU Sprout's speed command switches to manual mode on its own.
++        if self.device.state.mode not in (
++            VS_FAN_MODE_MANUAL,
++            VS_FAN_MODE_NORMAL,
++        ) and not (
++            isinstance(self.device, VeSyncAirSprout)
++            and VS_FAN_MODE_MANUAL in self._ha_to_vs_mode_map
++        ):
+             if not await self.device.set_manual_mode():
+                 if self.device.last_response:
+                     raise HomeAssistantError(
+@@ -311,6 +324,8 @@ class VeSyncFanHA(VeSyncBaseEntity[VeSyncFanBase | VeSyncPurifier], FanEntity):
+         success = False
+         if vs_mode == VS_FAN_MODE_AUTO:
+             success = await self.device.set_auto_mode()
++        elif vs_mode == VS_FAN_MODE_MANUAL:
++            success = await self.device.set_manual_mode()
+         elif vs_mode == VS_FAN_MODE_SLEEP:
+             success = await self.device.set_sleep_mode()
+         elif vs_mode == VS_FAN_MODE_PET:
+diff --git a/homeassistant/components/vesync/light.py b/homeassistant/components/vesync/light.py
+index 1b7d43107df..7a6535f5d2e 100644
+--- a/homeassistant/components/vesync/light.py
++++ b/homeassistant/components/vesync/light.py
+@@ -1,10 +1,13 @@
+-"""Support for VeSync bulbs and wall dimmers."""
++"""Support for VeSync bulbs, wall dimmers, and night lights."""
+ 
+ import logging
+ from typing import Any, override
+ 
+ from pyvesync.base_devices.bulb_base import VeSyncBulb
+ from pyvesync.base_devices.switch_base import VeSyncSwitch
++from pyvesync.base_devices.vesyncbasedevice import VeSyncBaseDevice
++from pyvesync.const import DeviceStatus, NightlightModes
++from pyvesync.devices.vesyncpurifier import VeSyncAirSprout
+ 
+ from homeassistant.components.light import (
+     ATTR_BRIGHTNESS,
+@@ -13,11 +16,13 @@ from homeassistant.components.light import (
+     LightEntity,
+ )
+ from homeassistant.core import HomeAssistant, callback
++from homeassistant.exceptions import HomeAssistantError
+ from homeassistant.helpers.dispatcher import async_dispatcher_connect
+ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+ from homeassistant.util import color as color_util
+ 
+-from .const import VS_DEVICES, VS_DISCOVERY
++from .common import supports_tunable_nightlight
++from .const import DOMAIN, VS_DEVICES, VS_DISCOVERY
+ from .coordinator import VesyncConfigEntry, VeSyncDataCoordinator
+ from .entity import VeSyncBaseEntity
+ 
+@@ -38,7 +43,7 @@ async def async_setup_entry(
+     coordinator = config_entry.runtime_data
+ 
+     @callback
+-    def discover(devices: list[VeSyncBulb | VeSyncSwitch]) -> None:
++    def discover(devices: list[VeSyncBaseDevice]) -> None:
+         """Add new devices to platform."""
+         _setup_entities(devices, async_add_entities, coordinator)
+ 
+@@ -48,7 +53,8 @@ async def async_setup_entry(
+ 
+     _setup_entities(
+         config_entry.runtime_data.manager.devices.bulbs
+-        + config_entry.runtime_data.manager.devices.switches,
++        + config_entry.runtime_data.manager.devices.switches
++        + config_entry.runtime_data.manager.devices.air_purifiers,
+         async_add_entities,
+         coordinator,
+     )
+@@ -56,7 +62,7 @@ async def async_setup_entry(
+ 
+ @callback
+ def _setup_entities(
+-    devices: list[VeSyncBulb | VeSyncSwitch],
++    devices: list[VeSyncBaseDevice],
+     async_add_entities: AddConfigEntryEntitiesCallback,
+     coordinator: VeSyncDataCoordinator,
+ ) -> None:
+@@ -70,6 +76,8 @@ def _setup_entities(
+                 entities.append(VeSyncDimmableLightHA(dev, coordinator))
+         elif isinstance(dev, VeSyncSwitch) and dev.supports_dimmable:
+             entities.append(VeSyncDimmableLightHA(dev, coordinator))
++        elif supports_tunable_nightlight(dev):
++            entities.append(VeSyncSproutNightLightHA(dev, coordinator))
+ 
+     async_add_entities(entities, update_before_add=True)
+ 
+@@ -205,3 +213,67 @@ class VeSyncTunableWhiteLightHA(VeSyncBaseLightHA, LightEntity):
+         return color_util.color_temperature_mired_to_kelvin(
+             max(MIN_MIREDS, min(color_temp_value, MAX_MIREDS))
+         )
++
++
++class VeSyncSproutNightLightHA(VeSyncBaseEntity[VeSyncAirSprout], LightEntity):
++    """Representation of a Sprout tunable white night light."""
++
++    _attr_color_mode = ColorMode.COLOR_TEMP
++    _attr_supported_color_modes = {ColorMode.COLOR_TEMP}
++    _attr_translation_key = "nightlight"
++    _attr_min_color_temp_kelvin = 2000
++    _attr_max_color_temp_kelvin = 3500
++
++    def __init__(
++        self, device: VeSyncAirSprout, coordinator: VeSyncDataCoordinator
++    ) -> None:
++        """Initialize the night light."""
++        super().__init__(device, coordinator)
++        self._attr_unique_id = f"{self.base_unique_id}-nightlight"
++
++    @property
++    @override
++    def is_on(self) -> bool | None:
++        """Return the current night light power state."""
++        if (status := self.device.state.nightlight_status) is None:
++            return None
++        return status == DeviceStatus.ON
++
++    @property
++    @override
++    def brightness(self) -> int | None:
++        """Convert the current brightness percentage to Home Assistant brightness."""
++        if (brightness := self.device.state.nightlight_brightness) is None:
++            return None
++        return round(brightness * 255 / 100)
++
++    @property
++    @override
++    def color_temp_kelvin(self) -> int | None:
++        """Return the current colour temperature in kelvin."""
++        return self.device.state.nightlight_color_temp
++
++    @override
++    async def async_turn_on(self, **kwargs: Any) -> None:
++        """Turn on the night light, optionally changing its settings."""
++        brightness = None
++        if ATTR_BRIGHTNESS in kwargs:
++            brightness = max(1, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255))
++        if not await self.device.set_nightlight_mode(
++            NightlightModes.ON,
++            brightness=brightness,
++            color_temp_kelvin=kwargs.get(ATTR_COLOR_TEMP_KELVIN),
++        ):
++            raise HomeAssistantError(
++                translation_domain=DOMAIN, translation_key="nightlight_command_failed"
++            )
++        self.async_write_ha_state()
++
++    @override
++    async def async_turn_off(self, **kwargs: Any) -> None:
++        """Turn off the night light."""
++        if not await self.device.turn_off_nightlight():
++            raise HomeAssistantError(
++                translation_domain=DOMAIN, translation_key="nightlight_command_failed"
++            )
++        self.async_write_ha_state()
+diff --git a/homeassistant/components/vesync/number.py b/homeassistant/components/vesync/number.py
+index 770bc8dab6b..367a7d44491 100644
+--- a/homeassistant/components/vesync/number.py
++++ b/homeassistant/components/vesync/number.py
+@@ -6,20 +6,26 @@ import logging
+ from typing import override
+ 
+ from pyvesync.base_devices.vesyncbasedevice import VeSyncBaseDevice
++from pyvesync.const import PurifierAutoPreference
+ from pyvesync.device_container import DeviceContainer
++from pyvesync.devices.vesyncpurifier import VeSyncAirSprout
+ 
+ from homeassistant.components.number import (
++    NumberDeviceClass,
+     NumberEntity,
+     NumberEntityDescription,
+     NumberMode,
+ )
++from homeassistant.const import UnitOfArea
+ from homeassistant.core import HomeAssistant, callback
+-from homeassistant.exceptions import HomeAssistantError
++from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+ from homeassistant.helpers.dispatcher import async_dispatcher_connect
++from homeassistant.helpers.entity import EntityCategory
+ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
++from homeassistant.util.unit_conversion import AreaConverter
+ 
+ from .common import is_humidifier
+-from .const import VS_DEVICES, VS_DISCOVERY
++from .const import DOMAIN, VS_DEVICES, VS_DISCOVERY
+ from .coordinator import VesyncConfigEntry, VeSyncDataCoordinator
+ from .entity import VeSyncBaseEntity
+ 
+@@ -106,6 +112,13 @@ def _setup_entities(
+         if description.exists_fn(dev)
+     )
+ 
++    async_add_entities(
++        VeSyncEfficientRoomSizeEntity(dev, coordinator)
++        for dev in devices
++        if isinstance(dev, VeSyncAirSprout)
++        and getattr(dev, "supports_efficient_room_size", False)
++    )
++
+ 
+ class VeSyncNumberEntity(VeSyncBaseEntity, NumberEntity):
+     """A class to set numeric options on Vesync device."""
+@@ -147,3 +160,66 @@ class VeSyncNumberEntity(VeSyncBaseEntity, NumberEntity):
+         if not await self.entity_description.set_value_fn(self.device, value):
+             raise HomeAssistantError(self.device.last_response.message)
+         self.async_write_ha_state()
++
++
++class VeSyncEfficientRoomSizeEntity(VeSyncBaseEntity[VeSyncAirSprout], NumberEntity):
++    """Configure the room size used by the Efficient Auto preference."""
++
++    _attr_device_class = NumberDeviceClass.AREA
++    _attr_entity_category = EntityCategory.CONFIG
++    _attr_mode = NumberMode.SLIDER
++    _attr_native_min_value = 9
++    _attr_native_max_value = 59
++    _attr_native_step = 1
++    _attr_native_unit_of_measurement = UnitOfArea.SQUARE_METERS
++    _attr_translation_key = "efficient_room_size"
++
++    def __init__(
++        self, device: VeSyncAirSprout, coordinator: VeSyncDataCoordinator
++    ) -> None:
++        """Initialize the room size control."""
++        super().__init__(device, coordinator)
++        self._attr_unique_id = f"{self.base_unique_id}-efficient_room_size"
++
++    @property
++    @override
++    def available(self) -> bool:
++        """Return whether the Efficient room size can be set."""
++        return (
++            super().available
++            and self.device.state.auto_preference_type
++            == PurifierAutoPreference.EFFICIENT
++        )
++
++    @property
++    @override
++    def native_value(self) -> float | None:
++        """Convert the last reported room size to square metres."""
++        if (room_size := self.device.state.auto_room_size) is None or room_size <= 0:
++            return None
++        return round(
++            AreaConverter.convert(
++                room_size, UnitOfArea.SQUARE_FEET, UnitOfArea.SQUARE_METERS
++            )
++        )
++
++    @override
++    async def async_set_native_value(self, value: float) -> None:
++        """Update the room size while retaining the Efficient preference."""
++        if not self.available:
++            raise ServiceValidationError(
++                translation_domain=DOMAIN,
++                translation_key="efficient_room_size_unavailable",
++            )
++        room_size = round(
++            AreaConverter.convert(
++                value, UnitOfArea.SQUARE_METERS, UnitOfArea.SQUARE_FEET
++            )
++        )
++        if not await self.device.set_auto_preference(
++            PurifierAutoPreference.EFFICIENT, room_size
++        ):
++            raise HomeAssistantError(
++                translation_domain=DOMAIN, translation_key="efficient_room_size_failed"
++            )
++        self.async_write_ha_state()
+diff --git a/homeassistant/components/vesync/select.py b/homeassistant/components/vesync/select.py
+index 1c341da7f9b..3724472e97d 100644
+--- a/homeassistant/components/vesync/select.py
++++ b/homeassistant/components/vesync/select.py
+@@ -6,16 +6,25 @@ import logging
+ from typing import override
+ 
+ from pyvesync.base_devices import VeSyncBaseDevice
++from pyvesync.const import PurifierAutoPreference
+ from pyvesync.device_container import DeviceContainer
+ 
+ from homeassistant.components.select import SelectEntity, SelectEntityDescription
+ from homeassistant.core import HomeAssistant, callback
+ from homeassistant.exceptions import HomeAssistantError
+ from homeassistant.helpers.dispatcher import async_dispatcher_connect
++from homeassistant.helpers.entity import EntityCategory
+ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+ 
+-from .common import is_humidifier, is_outlet, is_purifier
++from .common import (
++    is_humidifier,
++    is_outlet,
++    is_purifier,
++    rgetattr,
++    supports_tunable_nightlight,
++)
+ from .const import (
++    DOMAIN,
+     HUMIDIFIER_NIGHT_LIGHT_LEVEL_BRIGHT,
+     HUMIDIFIER_NIGHT_LIGHT_LEVEL_DIM,
+     HUMIDIFIER_NIGHT_LIGHT_LEVEL_OFF,
+@@ -67,6 +76,20 @@ def _toggle_outlet_nightlight(device: VeSyncBaseDevice, *args) -> Awaitable[bool
+     raise HomeAssistantError("Device does not support toggling nightlight.")
+ 
+ 
++def _set_purifier_auto_preference(
++    device: VeSyncBaseDevice, preference: str
++) -> Awaitable[bool]:
++    """Set the auto mode preference of a purifier."""
++    if hasattr(device, "set_auto_preference"):
++        # pyvesync sends a default room size unless one is passed
++        if room_size := device.state.auto_room_size:
++            return device.set_auto_preference(preference, room_size)
++        return device.set_auto_preference(preference)
++    raise HomeAssistantError(
++        translation_domain=DOMAIN, translation_key="auto_preference_not_supported"
++    )
++
++
+ @dataclass(frozen=True, kw_only=True)
+ class VeSyncSelectEntityDescription(SelectEntityDescription):
+     """Class to describe a Vesync select entity."""
+@@ -105,10 +128,34 @@ SELECT_DESCRIPTIONS: list[VeSyncSelectEntityDescription] = [
+             PURIFIER_NIGHT_LIGHT_LEVEL_ON,
+         ],
+         icon="mdi:brightness-6",
+-        exists_fn=lambda device: is_purifier(device) and device.supports_nightlight,
++        exists_fn=lambda device: (
++            is_purifier(device)
++            and device.supports_nightlight
++            and not supports_tunable_nightlight(device)
++        ),
+         select_option_fn=_toggle_purifier_nightlight,
+         current_option_fn=lambda device: device.state.nightlight_status,
+     ),
++    # auto_preference for air purifiers
++    VeSyncSelectEntityDescription(
++        key="auto_preference",
++        translation_key="auto_preference",
++        options=[
++            PurifierAutoPreference.DEFAULT,
++            PurifierAutoPreference.EFFICIENT,
++            PurifierAutoPreference.QUIET,
++        ],
++        entity_category=EntityCategory.CONFIG,
++        exists_fn=(
++            lambda device: (
++                is_purifier(device)
++                and bool(getattr(device, "auto_preferences", None))
++                and rgetattr(device, "state.auto_preference_type") is not None
++            )
++        ),
++        select_option_fn=_set_purifier_auto_preference,
++        current_option_fn=lambda device: device.state.auto_preference_type,
++    ),
+     # night_light for outlets
+     VeSyncSelectEntityDescription(
+         key="night_light_level",
+@@ -192,4 +239,9 @@ class VeSyncSelectEntity(VeSyncBaseEntity, SelectEntity):
+         """Set an option."""
+         if not await self.entity_description.select_option_fn(self.device, option):
+             raise HomeAssistantError(self.device.last_response.message)
+-        self.async_write_ha_state()
++        if self.entity_description.key == "auto_preference" and getattr(
++            self.device, "supports_efficient_room_size", False
++        ):
++            self.coordinator.async_update_listeners()
++        else:
++            self.async_write_ha_state()
+diff --git a/homeassistant/components/vesync/sensor.py b/homeassistant/components/vesync/sensor.py
+index 822c6b538f4..36641d21010 100644
+--- a/homeassistant/components/vesync/sensor.py
++++ b/homeassistant/components/vesync/sensor.py
+@@ -8,6 +8,7 @@ from typing import override
+ from pyvesync.base_devices.vesyncbasedevice import VeSyncBaseDevice
+ from pyvesync.const import TemperatureUnits
+ from pyvesync.device_container import DeviceContainer
++from pyvesync.devices.vesyncpurifier import VeSyncAirSprout
+ 
+ from homeassistant.components.sensor import (
+     SensorDeviceClass,
+@@ -30,7 +31,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
+ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+ from homeassistant.helpers.typing import StateType
+ 
+-from .common import is_air_fryer, is_humidifier, is_outlet, rgetattr
++from .common import is_air_fryer, is_humidifier, is_outlet, is_purifier, rgetattr
+ from .const import AIR_FRYER_MODE_MAP, VS_DEVICES, VS_DISCOVERY
+ from .coordinator import VesyncConfigEntry, VeSyncDataCoordinator
+ from .entity import VeSyncBaseEntity
+@@ -102,6 +103,21 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
+         value_fn=lambda device: device.state.pm25,
+         exists_fn=lambda device: rgetattr(device, "state.pm25") is not None,
+     ),
++    VeSyncSensorEntityDescription(
++        key="co2",
++        device_class=SensorDeviceClass.CO2,
++        native_unit_of_measurement=UnitOfRatio.PARTS_PER_MILLION,
++        state_class=SensorStateClass.MEASUREMENT,
++        value_fn=lambda device: device.state.co2,
++        exists_fn=lambda device: is_purifier(device) and device.state.co2 is not None,
++    ),
++    VeSyncSensorEntityDescription(
++        key="voc",
++        translation_key="tvoc",
++        state_class=SensorStateClass.MEASUREMENT,
++        value_fn=lambda device: device.state.voc,
++        exists_fn=lambda device: is_purifier(device) and device.state.voc is not None,
++    ),
+     VeSyncSensorEntityDescription(
+         key="power",
+         translation_key="current_power",
+@@ -168,7 +184,10 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
+         native_unit_of_measurement=UnitOfRatio.PERCENTAGE,
+         state_class=SensorStateClass.MEASUREMENT,
+         value_fn=lambda device: device.state.humidity,
+-        exists_fn=is_humidifier,
++        exists_fn=lambda device: (
++            is_humidifier(device)
++            or (is_purifier(device) and device.state.humidity is not None)
++        ),
+     ),
+     VeSyncSensorEntityDescription(
+         key="temperature",
+@@ -177,7 +196,14 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
+         state_class=SensorStateClass.MEASUREMENT,
+         value_fn=lambda device: device.state.temperature,
+         exists_fn=lambda device: (
+-            is_humidifier(device) and device.state.temperature is not None
++            (
++                is_humidifier(device)
++                or (
++                    isinstance(device, VeSyncAirSprout)
++                    and device.device_type == "LAP-B851S-WEU"
++                )
++            )
++            and device.state.temperature is not None
+         ),
+     ),
+     VeSyncSensorEntityDescription(
+diff --git a/homeassistant/components/vesync/strings.json b/homeassistant/components/vesync/strings.json
+index e42212a0087..f66f716451c 100644
+--- a/homeassistant/components/vesync/strings.json
++++ b/homeassistant/components/vesync/strings.json
+@@ -37,6 +37,11 @@
+     }
+   },
+   "entity": {
++    "light": {
++      "nightlight": {
++        "name": "Night light"
++      }
++    },
+     "binary_sensor": {
+       "water_lacks": {
+         "name": "Low water"
+@@ -78,11 +83,22 @@
+       }
+     },
+     "number": {
++      "efficient_room_size": {
++        "name": "Efficient room size"
++      },
+       "mist_level": {
+         "name": "Mist level"
+       }
+     },
+     "select": {
++      "auto_preference": {
++        "name": "Auto mode preference",
++        "state": {
++          "default": "Default",
++          "efficient": "Efficient",
++          "quiet": "Quiet"
++        }
++      },
+       "night_light_level": {
+         "name": "Night light level",
+         "state": {
+@@ -94,6 +110,9 @@
+       }
+     },
+     "sensor": {
++      "tvoc": {
++        "name": "TVOC"
++      },
+       "air_quality": {
+         "name": "Air quality"
+       },
+@@ -163,6 +182,18 @@
+     }
+   },
+   "exceptions": {
++    "nightlight_command_failed": {
++      "message": "Failed to control the night light"
++    },
++    "auto_preference_not_supported": {
++      "message": "Device does not support changing the auto mode preference."
++    },
++    "efficient_room_size_failed": {
++      "message": "Failed to set the Efficient room size"
++    },
++    "efficient_room_size_unavailable": {
++      "message": "Select the Efficient Auto preference before setting the room size"
++    },
+     "api_response_error": {
+       "message": "Invalid response from the VeSync API"
+     },

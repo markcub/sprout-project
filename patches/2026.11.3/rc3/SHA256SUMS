@@ -1,0 +1,5 @@
+7ae6cbbae3d10ace0885c89d37f21303f73e57409ddbd5e4505e2c1a47eb59e5  core-2026.11.3-sprout.patch
+3dce16592de7ec3d0d31874ef0d9a57d3752c531f6c2361390df25b576b61a2d  pyvesync-3.5.1-sprout.patch
+c66f5eb82ef0c905024b07aa7e5f59fd5ac92eb8f54327051b7a9f0961d29708  build-sprout-image.sh
+9dd3a223b9cd65363fa0b4ed53a1f3aa53668fa93ced33590576fd8a44838d5c  vesync-en.json
+2aaca4e32484f641ec081297ebeacbeae5e5a06cda085b781ae1fd1ad3655fcf  README.md
