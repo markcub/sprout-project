@@ -31,7 +31,7 @@ and test the code daily on my own Levoit Sprout air purifier.
 
 Test through at least **28 February 2027**. The initial baselines are Core
 `2026.11.1` through `2026.11.3` and the existing `2026.12.0.dev0` development
-checkout. From Core `2026.12.1` onward, use stable public release baselines.
+checkout. Starting with Core `2026.12.0`, use stable public release baselines.
 Track public pyvesync releases and record the exact Core and pyvesync pair
 used for each run. Consider separate upstream pull requests from March 2027
 once the changes are stable and sufficiently tested.
@@ -46,6 +46,25 @@ For each release pair:
    acknowledgements, VeSync polls, and the state shown in Home Assistant.
 4. Record the source tags, results, and any outstanding checks. Publish the
    tested patches together with setup, verification, and rollback instructions.
+
+## Core 2026.12.0 — Raspberry Pi verified
+
+On 2 December 2026, I upgraded my Raspberry Pi from the 2026.11.3 RC3
+container to the patched Home Assistant Core `2026.12.0` build. I tested
+the Sprout on the live installation and confirmed that it worked as
+expected. The upgrade uses Core's built-in VeSync integration and retains
+RC3's delayed-status handling and **Efficient room size** control.
+
+Core's VeSync suite passed **396 tests**. The patched pyvesync suite passed
+**840 tests**, with **3 skipped**. Both patches applied cleanly to the stock
+sources and built successfully on the Pi. I verified a fresh configuration
+and Compose backup before the upgrade and kept the RC3 image for rollback.
+
+The bundle is based on Core `2026.12.0` (`7574142344f`). It uses the local Core
+port at `e4b90605abd` and reuses the RC3 patch for pyvesync `3.5.1`
+(`6f9a51ed10a`).
+
+[2026.12.0 patch bundle and Raspberry Pi instructions](patches/2026.12.0/README.md)
 
 ## RC3 — Efficient room size
 
