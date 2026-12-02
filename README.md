@@ -47,9 +47,9 @@ For each release pair:
 4. Record the source tags, results, and any outstanding checks. Publish the
    tested patches together with setup, verification, and rollback instructions.
 
-## Core 2026.12.0 — Raspberry Pi verified
+## Core 2026.12.0
 
-On 2 December 2026, I upgraded my Raspberry Pi from the 2026.11.3 RC3
+On 2 December 2026, I upgraded my Raspberry Pi 5 from the 2026.11.3 RC3
 container to the patched Home Assistant Core `2026.12.0` build. I tested
 the Sprout on the live installation and confirmed that it worked as
 expected. The upgrade uses Core's built-in VeSync integration and retains
@@ -62,9 +62,10 @@ and Compose backup before the upgrade and kept the RC3 image for rollback.
 
 The bundle is based on Core `2026.12.0` (`7574142344f`). It uses the local Core
 port at `e4b90605abd` and reuses the RC3 patch for pyvesync `3.5.1`
-(`6f9a51ed10a`).
+(`6f9a51ed10a`). The bundle includes the verified ARM64 build path and an
+unverified x86-64 build option.
 
-[2026.12.0 patch bundle and Raspberry Pi instructions](patches/2026.12.0/README.md)
+[2026.12.0 patch bundle and installation instructions](patches/2026.12.0/README.md)
 
 ## RC3 — Efficient room size
 
