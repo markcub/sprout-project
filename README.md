@@ -47,6 +47,22 @@ For each release pair:
 4. Record the source tags, results, and any outstanding checks. Publish the
    tested patches together with setup, verification, and rollback instructions.
 
+## Core 2026.12.2
+
+On 11 December 2026, I upgraded my Raspberry Pi 5 from the patched Core
+`2026.12.0` container to the patched Core `2026.12.2` security release. The
+ARM64 image passed its smoke test on the Pi, the dashboard responded, and
+the live API reported `2026.12.2`. I verified the configuration and Compose
+backup before switching images. Physical Sprout controls and sensor readings
+still need a live check.
+
+Core's VeSync suite passed **396 tests**. The patched pyvesync suite passed
+**840 tests**, with **3 skipped**. Both patches applied cleanly to the stock
+sources. The bundle uses Core `2026.12.2` (`9bb855bb1b`) with the local Sprout
+merge (`6c12e539d21`) and the RC3 patch for pyvesync `3.5.1` (`6f9a51ed10a`).
+
+[2026.12.2 patch bundle and installation instructions](patches/2026.12.2/README.md)
+
 ## Core 2026.12.0
 
 On 2 December 2026, I upgraded my Raspberry Pi 5 from the 2026.11.3 RC3

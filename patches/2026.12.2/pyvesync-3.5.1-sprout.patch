@@ -1,0 +1,511 @@
+diff --git a/src/pyvesync/base_devices/purifier_base.py b/src/pyvesync/base_devices/purifier_base.py
+index 2e8e5d9..3cbe792 100644
+--- a/src/pyvesync/base_devices/purifier_base.py
++++ b/src/pyvesync/base_devices/purifier_base.py
+@@ -56,11 +56,12 @@ class PurifierState(DeviceState):
+         light_detection_status (str): Light detection status of the purifier.
+         nightlight_status (str): Nightlight status of the purifier.
+         fan_rotate_angle (int): Fan rotate angle of the purifier.
+-        temperature (int): Temperature value of the purifier.
++        temperature (float): Temperature value of the purifier.
+         humidity (int): Humidity value of the purifier.
+         voc (int): VOC value of the purifier.
+         co2 (int): CO2 value of the purifier.
+         nightlight_brightness (int): Nightlight brightness level of the purifier.
++        nightlight_color_temp (int): Nightlight colour temperature in kelvin.
+ 
+     Note:
+         Not all attributes are supported by all models.
+@@ -86,6 +87,7 @@ class PurifierState(DeviceState):
+         'light_detection_switch',
+         'mode',
+         'nightlight_brightness',
++        'nightlight_color_temp',
+         'nightlight_status',
+         'pm1',
+         'pm10',
+@@ -115,7 +117,7 @@ class PurifierState(DeviceState):
+         self.display_set_status: str | None = None
+         self.display_forever: bool = False
+         self.humidity: int | None = None
+-        self.temperature: int | None = None
++        self.temperature: float | None = None
+         # Attributes not supported by all purifiers
+         self.pm25: int | None = None
+         self.pm1: int | None = None
+@@ -126,6 +128,7 @@ class PurifierState(DeviceState):
+         self.light_detection_switch: str | None = None
+         self.light_detection_status: str | None = None
+         self.nightlight_brightness: int | None = None
++        self.nightlight_color_temp: int | None = None
+         self.nightlight_status: str | None = None
+         self.fan_rotate_angle: int | None = None
+ 
+diff --git a/src/pyvesync/const.py b/src/pyvesync/const.py
+index e632870..c5ed2cb 100644
+--- a/src/pyvesync/const.py
++++ b/src/pyvesync/const.py
+@@ -615,6 +615,11 @@ class HumidifierFeatures(Features):
+     RGB_NIGHTLIGHT = 'rgb_nightlight'
+ 
+ 
++SPROUT_NIGHTLIGHT_MAX_BRIGHTNESS = 100
++# Allow two one-minute Home Assistant polls and some scheduling slack.
++SPROUT_STATUS_CONFIRMATION_TIMEOUT = 150
++
++
+ class PurifierFeatures(Features):
+     """VeSync air purifier features.
+ 
+diff --git a/src/pyvesync/device_map.py b/src/pyvesync/device_map.py
+index 1aa105c..1f42f2c 100644
+--- a/src/pyvesync/device_map.py
++++ b/src/pyvesync/device_map.py
+@@ -59,7 +59,7 @@ Note:
+ 
+ from __future__ import annotations
+ 
+-from dataclasses import dataclass, field
++from dataclasses import dataclass, field, replace
+ from itertools import chain
+ from types import MappingProxyType, ModuleType
+ from typing import Union
+@@ -861,6 +861,37 @@ humidifier_modules = [
+ objects for humidifier devices."""
+ 
+ 
++_SPROUT_PURIFIER = PurifierMap(
++    class_name='VeSyncAirSprout',
++    dev_types=[
++        'LAP-B851S-WUS',
++        'LAP-B851S-WNA',
++        'LAP-B851S-AEUR',
++        'LAP-B851S-AUS',
++        'LAP-BAY-MAX01S',
++    ],
++    modes=[
++        PurifierModes.SLEEP,
++        PurifierModes.MANUAL,
++        PurifierModes.AUTO,
++    ],
++    features=[
++        PurifierFeatures.AIR_QUALITY,
++        PurifierFeatures.NIGHTLIGHT,
++    ],
++    fan_levels=list(range(1, 4)),
++    device_alias='Sprout Air Purifier',
++    auto_preferences=[
++        PurifierAutoPreference.DEFAULT,
++        PurifierAutoPreference.EFFICIENT,
++        PurifierAutoPreference.QUIET,
++    ],
++    model_display='Sprout Air Series',
++    model_name='Sprout Air',
++    setup_entry='LAP-B851S-WUS',
++)
++
++
+ purifier_modules: list[PurifierMap] = [
+     PurifierMap(
+         class_name='VeSyncAirBypass',
+@@ -1043,35 +1074,13 @@ purifier_modules: list[PurifierMap] = [
+         model_name='Everest Air',
+         setup_entry='EL551S',
+     ),
+-    PurifierMap(
+-        class_name='VeSyncAirSprout',
+-        dev_types=[
+-            'LAP-B851S-WEU',
+-            'LAP-B851S-WNA',
+-            'LAP-B851S-AEUR',
+-            'LAP-B851S-AUS',
+-            'LAP-B851S-WUS',
+-            'LAP-BAY-MAX01S',
+-        ],
+-        modes=[
+-            PurifierModes.SLEEP,
+-            PurifierModes.MANUAL,
+-            PurifierModes.AUTO,
+-        ],
+-        features=[
+-            PurifierFeatures.AIR_QUALITY,
+-            PurifierFeatures.NIGHTLIGHT,
+-        ],
+-        fan_levels=list(range(1, 4)),
+-        device_alias='Sprout Air Purifier',
+-        auto_preferences=[
+-            PurifierAutoPreference.DEFAULT,
+-            PurifierAutoPreference.EFFICIENT,
+-            PurifierAutoPreference.QUIET,
+-        ],
+-        model_display='Sprout Air Series',
+-        model_name='Sprout Air',
+-        setup_entry='LAP-B851S-WUS',
++    _SPROUT_PURIFIER,
++    replace(
++        _SPROUT_PURIFIER,
++        dev_types=['LAP-B851S-WEU'],
++        modes=[PurifierModes.MANUAL, PurifierModes.AUTO],
++        fan_levels=list(range(1, 5)),
++        setup_entry='LAP-B851S-WEU',
+     ),
+ ]
+ """List of ['PurifierMap'][pyvesync.device_map.PurifierMap] configuration
+diff --git a/src/pyvesync/devices/vesyncpurifier.py b/src/pyvesync/devices/vesyncpurifier.py
+index ba3ba80..c4bf361 100644
+--- a/src/pyvesync/devices/vesyncpurifier.py
++++ b/src/pyvesync/devices/vesyncpurifier.py
+@@ -3,12 +3,15 @@
+ from __future__ import annotations
+ 
+ import logging
++from time import monotonic
+ from typing import TYPE_CHECKING
+ 
+ from typing_extensions import deprecated
+ 
+ from pyvesync.base_devices.purifier_base import VeSyncPurifier
+ from pyvesync.const import (
++    SPROUT_NIGHTLIGHT_MAX_BRIGHTNESS,
++    SPROUT_STATUS_CONFIRMATION_TIMEOUT,
+     ConnectionStatus,
+     DeviceStatus,
+     NightlightModes,
+@@ -38,6 +41,7 @@ from pyvesync.utils.device_mixins import (
+     BypassV2Mixin,
+     process_bypassv2_result,
+ )
++from pyvesync.utils.errors import ErrorTypes, ResponseInfo
+ from pyvesync.utils.helpers import Helpers, Timer
+ 
+ if TYPE_CHECKING:
+@@ -544,6 +548,13 @@ class VeSyncAirBaseV2(VeSyncAirBypass):
+         self.state.connection_status = ConnectionStatus.ONLINE
+         return True
+ 
++    def _control_command_accepted(self, method: str, response: dict | None) -> bool:
++        return Helpers.process_dev_response(_LOGGER, method, self, response) is not None
++
++    def _apply_command_state(self, **changes: str | int | None) -> None:
++        for field, value in changes.items():
++            setattr(self.state, field, value)
++
+     async def toggle_switch(self, toggle: bool | None = None) -> bool:
+         if toggle is None:
+             toggle = not bool(self.state.device_status)
+@@ -553,11 +564,10 @@ class VeSyncAirBaseV2(VeSyncAirBypass):
+ 
+         payload_data = {'powerSwitch': int(toggle), 'switchIdx': 0}
+         r_dict = await self.call_bypassv2_api('setSwitch', payload_data)
+-        r = Helpers.process_dev_response(_LOGGER, 'toggle_switch', self, r_dict)
+-        if r is None:
++        if not self._control_command_accepted('toggle_switch', r_dict):
+             return False
+ 
+-        self.state.device_status = DeviceStatus.from_bool(toggle)
++        self._apply_command_state(device_status=DeviceStatus.from_bool(toggle))
+         self.state.connection_status = ConnectionStatus.ONLINE
+         return True
+ 
+@@ -691,14 +701,15 @@ class VeSyncAirBaseV2(VeSyncAirBypass):
+ 
+         payload_data = {'levelIdx': 0, 'manualSpeedLevel': new_speed, 'levelType': 'wind'}
+         r_dict = await self.call_bypassv2_api('setLevel', payload_data)
+-        r = Helpers.process_dev_response(_LOGGER, 'set_fan_speed', self, r_dict)
+-        if r is None:
++        if not self._control_command_accepted('set_fan_speed', r_dict):
+             return False
+ 
+-        self.state.fan_set_level = new_speed
+-        self.state.fan_level = new_speed
+-        self.state.mode = PurifierModes.MANUAL
+-        self.state.device_status = DeviceStatus.ON
++        self._apply_command_state(
++            fan_set_level=new_speed,
++            fan_level=new_speed,
++            mode=PurifierModes.MANUAL,
++            device_status=DeviceStatus.ON,
++        )
+         self.state.connection_status = ConnectionStatus.ONLINE
+         return True
+ 
+@@ -715,13 +726,11 @@ class VeSyncAirBaseV2(VeSyncAirBypass):
+ 
+         payload_data = {'workMode': mode}
+         r_dict = await self.call_bypassv2_api('setPurifierMode', payload_data)
+-        r = Helpers.process_dev_response(_LOGGER, 'mode_toggle', self, r_dict)
+-        if r is None:
++        if not self._control_command_accepted('mode_toggle', r_dict):
+             return False
+ 
+-        self.state.mode = mode
++        self._apply_command_state(mode=mode, device_status=DeviceStatus.ON)
+         self.state.connection_status = ConnectionStatus.ONLINE
+-        self.state.device_status = DeviceStatus.ON
+         return True
+ 
+ 
+@@ -771,6 +780,38 @@ class VeSyncAirSprout(VeSyncAirBaseV2):  # pylint: disable=too-many-ancestors
+     ) -> None:
+         """Initialize air purifier class."""
+         super().__init__(details, manager, feature_map)
++        self._pending_status: dict[str, tuple[str | int | None, float]] = {}
++        self._reported_status: dict[str, str | int | None] = {}
++
++    def _control_command_accepted(self, method: str, response: dict | None) -> bool:
++        if self.supports_tunable_nightlight:
++            return self._sprout_command_accepted(method, response)
++        return super()._control_command_accepted(method, response)
++
++    def _apply_command_state(self, **changes: str | int | None) -> None:
++        if self.supports_tunable_nightlight:
++            # Polling controls the running speed in Auto and when powered off.
++            if (
++                changes.get('mode') == PurifierModes.AUTO
++                or changes.get('device_status') == DeviceStatus.OFF
++            ) and self._pending_status.pop('fan_level', None) is not None:
++                super()._apply_command_state(fan_level=self._reported_status['fan_level'])
++            deadline = monotonic() + SPROUT_STATUS_CONFIRMATION_TIMEOUT
++            for field, value in changes.items():
++                self._reported_status.setdefault(field, getattr(self.state, field))
++                self._pending_status[field] = (value, deadline)
++        super()._apply_command_state(**changes)
++
++    def _apply_reported_status(self, **reported: str | int | None) -> None:
++        self._reported_status.update(reported)
++        now = monotonic()
++        for field, (expected, deadline) in list(self._pending_status.items()):
++            if (field in reported and reported[field] == expected) or now >= deadline:
++                del self._pending_status[field]
++                reported[field] = self._reported_status[field]
++            else:
++                reported[field] = expected
++        super()._apply_command_state(**reported)
+ 
+     def _set_state(self, details: InnerPurifierBaseResult) -> None:
+         """Set Purifier state from details response."""
+@@ -778,13 +819,12 @@ class VeSyncAirSprout(VeSyncAirBaseV2):  # pylint: disable=too-many-ancestors
+             _LOGGER.warning('Invalid details model passed to _set_state')
+             return
+         self.state.connection_status = ConnectionStatus.ONLINE
+-        self.state.device_status = DeviceStatus.from_int(details.powerSwitch)
+-        self.state.mode = details.workMode
+-        if details.fanSpeedLevel == 255:  # noqa: PLR2004
+-            self.state.fan_level = 0
+-        else:
+-            self.state.fan_level = details.fanSpeedLevel
+-        self.state.fan_set_level = details.manualSpeedLevel
++        reported: dict[str, str | int | None] = {
++            'device_status': DeviceStatus.from_int(details.powerSwitch),
++            'mode': details.workMode,
++            'fan_level': 0 if details.fanSpeedLevel == 255 else details.fanSpeedLevel,  # noqa: PLR2004
++            'fan_set_level': details.manualSpeedLevel,
++        }
+         self.state.child_lock = bool(details.childLockSwitch)
+         self.state.air_quality_level = details.AQLevel
+         self.state.pm25 = details.PM25
+@@ -795,20 +835,159 @@ class VeSyncAirSprout(VeSyncAirBaseV2):  # pylint: disable=too-many-ancestors
+         self.state.display_status = DeviceStatus.from_int(details.screenState)
+         auto_pref = details.autoPreference
+         if auto_pref is not None:
+-            self.state.auto_preference_type = auto_pref.autoPreferenceType
+-            self.state.auto_room_size = auto_pref.roomSize
++            reported.update(
++                auto_preference_type=auto_pref.autoPreferenceType,
++                auto_room_size=auto_pref.roomSize,
++            )
+         self.state.humidity = details.humidity
+-        self.state.temperature = int((details.temperature or 0) / 10)
++        self.state.temperature = (
++            details.temperature / 10 if details.temperature is not None else None
++        )
+         self.state.pm1 = details.PM1
+         self.state.pm10 = details.PM10
+         self.state.pm25 = details.PM25
+         self.state.voc = details.VOC
+         self.state.co2 = details.CO2
++        if details.filterLifePercent is not None:
++            self.state.filter_life = details.filterLifePercent
+         if details.nightlight is not None:
+-            self.state.nightlight_status = DeviceStatus.from_int(
+-                details.nightlight.nightLightSwitch
++            reported.update(
++                nightlight_status=DeviceStatus.from_int(
++                    details.nightlight.nightLightSwitch
++                ),
++                nightlight_brightness=details.nightlight.brightness,
++                nightlight_color_temp=details.nightlight.colorTemperature,
++            )
++        self._apply_reported_status(**reported)
++
++    @property
++    def supports_efficient_room_size(self) -> bool:
++        """Return whether the Sprout supports editing the Efficient room size."""
++        return self.device_type == 'LAP-B851S-WEU'
++
++    async def set_auto_preference(
++        self,
++        preference: str = PurifierAutoPreference.DEFAULT,
++        room_size: int | None = None,
++    ) -> bool:
++        """Set Sprout Auto preference, retaining the reported room size by default."""
++        if self.device_type != 'LAP-B851S-WEU':
++            if room_size is None:
++                return await super().set_auto_preference(preference)
++            return await super().set_auto_preference(preference, room_size)
++
++        if room_size is None:
++            room_size = self.state.auto_room_size
++        if preference not in self.auto_preferences or room_size is None:
++            self.last_response = ResponseInfo(
++                'INVALID_AUTO_PREFERENCE',
++                ErrorTypes.BAD_RESPONSE,
++                'Unsupported Auto preference or unknown room size',
++            )
++            return False
++
++        method = 'setAutoPreference'
++        response = await self.call_bypassv2_api(
++            method, {'autoPreferenceType': preference, 'roomSize': room_size}
++        )
++        if not self._sprout_command_accepted(method, response):
++            return False
++
++        self._apply_command_state(
++            auto_preference_type=preference, auto_room_size=room_size
++        )
++        return True
++
++    def _sprout_command_accepted(self, method: str, response: dict | None) -> bool:
++        """Check the cloud and device acknowledgements for a Sprout command."""
++        try:
++            validated = Helpers.process_dev_response(_LOGGER, method, self, response)
++        except (AttributeError, TypeError, ValueError):
++            validated = {}
++        if validated is None:
++            return False
++        result = validated.get('result')
++        if (
++            str(validated.get('code')) != '0'
++            or not isinstance(result, dict)
++            or str(result.get('code')) != '0'
++        ):
++            self.last_response = ResponseInfo(
++                'INVALID_SPROUT_COMMAND_RESPONSE',
++                ErrorTypes.BAD_RESPONSE,
++                f'VeSync did not acknowledge {method}',
++                response_data=response,
++            )
++            return False
++
++        return True
++
++    @property
++    def supports_tunable_nightlight(self) -> bool:
++        """Return whether the model supports power, brightness and Kelvin control."""
++        return self.device_type == 'LAP-B851S-WEU'
++
++    async def set_nightlight_mode(
++        self,
++        mode: str,
++        *,
++        brightness: int | None = None,
++        color_temp_kelvin: int | None = None,
++    ) -> bool:
++        """Set WEU nightlight power and optional brightness (%) and colour (K).
++
++        Omitted settings retain their current values. A successful command
++        updates the cached state while awaiting confirmation from a status poll.
++        """
++        mode = mode.lower()
++        if not self.supports_tunable_nightlight or mode not in (
++            NightlightModes.ON,
++            NightlightModes.OFF,
++        ):
++            if brightness is not None or color_temp_kelvin is not None:
++                self.last_response = ResponseInfo(
++                    'UNSUPPORTED_NIGHTLIGHT_SETTINGS',
++                    ErrorTypes.BAD_RESPONSE,
++                    'This nightlight mode or model does not support tunable settings',
++                )
++                return False
++            return await super().set_nightlight_mode(mode)
++
++        if brightness is None:
++            brightness = self.state.nightlight_brightness
++        if color_temp_kelvin is None:
++            color_temp_kelvin = self.state.nightlight_color_temp
++        if (
++            brightness is None
++            or color_temp_kelvin is None
++            or not 0 <= brightness <= SPROUT_NIGHTLIGHT_MAX_BRIGHTNESS
++            or color_temp_kelvin <= 0
++        ):
++            self.last_response = ResponseInfo(
++                'INVALID_NIGHTLIGHT_SETTINGS',
++                ErrorTypes.BAD_RESPONSE,
++                'Nightlight brightness or colour temperature is missing or invalid',
+             )
+-            self.state.nightlight_brightness = details.nightlight.brightness
++            return False
++
++        method = 'setLightStatus'
++        response = await self.call_bypassv2_api(
++            method,
++            {
++                'nightLightSwitch': int(mode == NightlightModes.ON),
++                'brightness': brightness,
++                'colorTemperature': color_temp_kelvin,
++                'colorMode': 'white',
++            },
++        )
++        if not self._sprout_command_accepted(method, response):
++            return False
++        self._apply_command_state(
++            nightlight_status=DeviceStatus.from_bool(mode == NightlightModes.ON),
++            nightlight_brightness=brightness,
++            nightlight_color_temp=color_temp_kelvin,
++        )
++        return True
+ 
+     async def get_details(self) -> None:
+         """Build API V2 Purifier details dictionary."""
+@@ -817,6 +996,7 @@ class VeSyncAirSprout(VeSyncAirBaseV2):  # pylint: disable=too-many-ancestors
+             self, _LOGGER, 'get_details', r_dict, PurifierSproutResult
+         )
+         if r_model is None:
++            self._apply_reported_status()
+             return
+ 
+         self._set_state(r_model)
+diff --git a/src/pyvesync/models/purifier_models.py b/src/pyvesync/models/purifier_models.py
+index d510ef3..31ada87 100644
+--- a/src/pyvesync/models/purifier_models.py
++++ b/src/pyvesync/models/purifier_models.py
+@@ -10,7 +10,7 @@ subclass when deserializing.
+ 
+ from __future__ import annotations
+ 
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ 
+ from mashumaro.config import BaseConfig
+ from mashumaro.types import Discriminator
+@@ -95,8 +95,16 @@ class PurifierSproutResult(InnerPurifierBaseResult):
+     VOC: int | None
+     CO2: int | None
+     errorCode: int
+-    nightlight: PurifierNightlight | None = None
++    nightlight: PurifierNightlight | None = field(
++        default=None, metadata={'alias': 'nightLight'}
++    )
+     autoPreference: V2AutoPreferences | None = None
++    filterLifePercent: int | None = None
++
++    class Config(BaseConfig):  # type: ignore[override]
++        """Accept both the wire key and the existing model field name."""
++
++        allow_deserialization_not_by_alias = True
+ 
+ 
+ @dataclass
